@@ -1,4 +1,4 @@
-import jsPDF from 'jspdf';
+//import jsPDF from 'jspdf';
 import { savePdf } from './utils/savePdf';
 import { drawHeader } from './sections/HeaderSection';
 import { drawHeating } from './sections/HeatingSection';
@@ -32,6 +32,10 @@ function addPageFooter(pdf, meta) {
 export async function generateSheetPdf({
     meta, furnaceSession, quenchingSession, temperingData, heatingChartRef, temperingChartRef
 }) {
+    const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([
+    import('jspdf'),
+    import('html2canvas'),
+  ]);
     const pdf = new jsPDF('l', 'mm', 'a4');
 
     await registerFonts(pdf);

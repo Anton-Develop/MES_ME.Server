@@ -19,12 +19,11 @@ import HighchartsReact from 'highcharts-react-official';
 import 'highcharts/modules/exporting';
 import 'highcharts/modules/offline-exporting';
 import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
+//import html2canvas from 'html2canvas';
 import { furnaceApi } from '../api/furnaceApi';
 // ✅ Передаём jsPDF в Highcharts для офлайн-экспорта PDF
-if (typeof window !== 'undefined') {
-  window.jsPDF = jsPDF;
-}
+//if (typeof window !== 'undefined') {
+//  window.jsPDF = jsPDF;}
 // ---------------------------------------------------------------------------
 // Константы и утилиты
 // ---------------------------------------------------------------------------
@@ -326,141 +325,34 @@ function buildChartOptions(details, targetTemp, endedAt, session) {
         contextButton: {
           menuItems: [
             {
-              textKey: 'downloadPNG', 
-              text: 'Скачать PNG',
-              onclick() { this.exportChart({ type: 'image/png' }); },
+              textKey: 'downloadPNG', text: 'Скачать PNG',
+              onclick() { this.exportChart({ type: 'image/png' }); }, // тоже уважает visible серий
             },
-          {
-  textKey: 'downloadPDF', 
-  text: 'Скачать PDF',
-  onclick() {
-    const chart = this;
-    const chartContainer = chart.container.parentElement;
-    
-    // Создаём временный контейнер с белым фоном
-    const tempContainer = document.createElement('div');
-    tempContainer.style.position = 'fixed';
-    tempContainer.style.left = '-9999px';
-    tempContainer.style.top = '0';
-    tempContainer.style.width = '1400px';
-    tempContainer.style.backgroundColor = '#ffffff';
-    tempContainer.style.padding = '20px';
-    document.body.appendChild(tempContainer);
-    
-    // ✅ Добавляем заголовок с номером печи и периодом
-    const header = document.createElement('div');
-    header.style.fontFamily = 'Arial, sans-serif';
-    header.style.marginBottom = '15px';
-    header.style.paddingBottom = '10px';
-    header.style.borderBottom = '2px solid #333333';
-    
-    const furnaceNo = session?.furnaceNo || '—';
-    const startedAt = session?.startedAt ? fmtDt(session.startedAt) : '—';
-    const endedAt = session?.endedAt ? fmtDt(session.endedAt) : '—';
-    //const targetTemp = actualTargetTemp ?? session?.targetTemp;
-    
-    header.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <div>
-          <div style="font-size: 20px; font-weight: bold; color: #000000;">
-            Отчёт по отпуску · Печь №${furnaceNo}
-          </div>
-          <div style="font-size: 13px; color: #555555; margin-top: 4px;">
-            Цикл: ${startedAt}${endedAt !== '—' ? ` — ${endedAt}` : ''}
-          </div>
-        </div>
-        <div style="text-align: right; font-size: 13px; color: #555555;">
-          ${targetTemp ? `<div>Целевая T: ${fmtTemp(targetTemp)}</div>` : ''}
-          <div>Дата формирования: ${fmtDt(new Date().toISOString())}</div>
-        </div>
-      </div>
-    `;
-    tempContainer.appendChild(header);
-    
-    // Клонируем график во временный контейнер
-    const chartClone = chart.container.cloneNode(true);
-    tempContainer.appendChild(chartClone);
-    
-    // Применяем светлую тему к клону
-    const svgElement = chartClone.querySelector('svg');
-    if (svgElement) {
-      const bgRect = svgElement.querySelector('.highcharts-background');
-      if (bgRect) {
-        bgRect.setAttribute('fill', '#ffffff');
-      }
-      
-      const textElements = svgElement.querySelectorAll('text');
-      textElements.forEach(el => {
-        const currentFill = el.getAttribute('fill');
-        if (currentFill && (currentFill === '#8b949e' || currentFill === '#e6edf3')) {
-          el.setAttribute('fill', '#333333');
-        }
-      });
-    }
-    
-    // Конвертируем в canvas
-    html2canvas(tempContainer, {
-      backgroundColor: '#ffffff',
-      scale: 2,
-      useCORS: true,
-      logging: false,
-    }).then(canvas => {
-      // ✅ Добавляем нижний колонтитул с номером страницы
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#999999';
-      ctx.font = '16px Arial';
-      ctx.textAlign = 'right';
-      const footerText = `Сформировано: ${new Date().toLocaleString('ru-RU')}`;
-      ctx.fillText(footerText, canvas.width - 40, canvas.height - 20);
-      
-      const imgData = canvas.toDataURL('image/png', 1.0);
-      
-      // Создаём PDF
-      const pdf = new jsPDF({
-        orientation: 'landscape',
-        unit: 'mm',
-        format: 'a4',
-      });
-      
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-      
-      pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
-      
-      // ✅ Имя файла с номером печи и датой
-      const dateStr = session?.startedAt?.slice(0, 10) || 'report';
-      const filename = `Отпуск_Печь${furnaceNo}_${dateStr}.pdf`;
-      pdf.save(filename);
-      
-      document.body.removeChild(tempContainer);
-    }).catch(err => {
-      console.error('PDF export error:', err);
-      if (document.body.contains(tempContainer)) {
-        document.body.removeChild(tempContainer);
-      }
-      alert('Ошибка экспорта PDF: ' + err.message);
-    });
-  },
-},
-            'separator', 
             {
-              textKey: 'printChart', 
-              text: 'Печать',
-              onclick() { this.print(); },
+              textKey: 'downloadPDF', text: 'Скачать PDF',
+              onclick() {
+                exportReportPdf(this, lightExportTheme, { session, targetTemp, details })
+                  .catch(err => { console.error('PDF export error:', err); alert('Ошибка экспорта PDF: ' + err.message); });
+              },
             },
             'separator',
-            { 
+            {
+              textKey: 'printChart', text: 'Печать',
+              onclick() {
+                printReport(this, lightExportTheme, { session, targetTemp, details })
+                  .catch(err => { console.error('Print error:', err); alert('Ошибка печати: ' + err.message); });
+              },
+            },
+            'separator',
+            {
               text: '[] Полный экран',
               onclick() {
                 const container = this.container.closest('.highcharts-container')?.parentElement;
                 if (!container) return;
-                if (!document.fullscreenElement) {
-                  container.requestFullscreen?.();
-                } else {
-                  document.exitFullscreen?.();
-                }
-              }
-            },  
+                if (!document.fullscreenElement) container.requestFullscreen?.();
+                else document.exitFullscreen?.();
+              },
+            },
           ],
         },
       },
@@ -521,6 +413,155 @@ function getActualTargetTemp(details) {
 }
 
 // ---------------------------------------------------------------------------
+// 📄 Единый экспорт: PDF и печать из одного снимка.
+// A4 альбом, фиксированная раскладка, только ВИДИМЫЕ серии.
+// ---------------------------------------------------------------------------
+const PAGE = {
+  w: 297, h: 210,      // A4 landscape, мм
+  margin: 10,
+  headerH: 16,
+  headerGap: 3,
+  footerH: 8,
+  pxPerMm: 8,          // ~203 dpi, хватает для чёткой печати
+};
+
+function svgToImage(svg) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Не удалось растеризовать SVG графика')); };
+    img.src = url;
+  });
+}
+// Универсальное получение SVG для экспорта: Highcharts 12+ и ≤ 11
+function getExportSvg(chart, chartOptions) {
+  // Highcharts ≥ 12: класс Exporting на chart.exporting
+  if (chart.exporting && typeof chart.exporting.getSVG === 'function') {
+    return chart.exporting.getSVG(chartOptions);
+  }
+  // Highcharts ≤ 11: метод прямо на графике
+  if (typeof chart.getSVG === 'function') {
+    return chart.getSVG(chartOptions);
+  }
+  throw new Error('Модуль exporting не инициализирован у этого экземпляра Highcharts');
+}
+async function renderReportPage(chart, exportTheme, { session, targetTemp, details }) {
+  const px = (mm) => Math.round(mm * PAGE.pxPerMm);
+  const chartWmm = PAGE.w - 2 * PAGE.margin;                                        // 277
+  const chartHmm = PAGE.h - 2 * PAGE.margin - PAGE.headerH - PAGE.headerGap - PAGE.footerH; // 163
+  const chartWpx = px(chartWmm);
+  const chartHpx = px(chartHmm);
+
+  // ✅ getSVGForExport переносит visible каждой серии из живого графика:
+  // отключённые оператором серии в снимок НЕ попадают.
+  const svg = await getExportSvg(
+      chart,
+      Highcharts.merge(exportTheme, {
+        chart: { width: chartWpx, height: chartHpx, animation: false },
+        title: { text: null },              // заголовок рисуем сами на листе
+        exporting: { enabled: false },
+        boost: { enabled: false },          // страховка: экспорт без GPU-буста
+        plotOptions: { series: { boostThreshold: 0, animation: false } },
+      })
+    );
+
+  const img = await svgToImage(svg);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = px(PAGE.w);
+  canvas.height = px(PAGE.h);
+  const ctx = canvas.getContext('2d');
+  const left = px(PAGE.margin);
+  const right = canvas.width - left;
+
+  // Лист
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Шапка
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#000000';
+  ctx.font = `bold ${px(4.2)}px Arial`;
+  ctx.fillText(`Отчёт по отпуску · Печь №${session?.furnaceNo ?? '—'}`, left, px(PAGE.margin + 4.5));
+
+  ctx.fillStyle = '#555555';
+  ctx.font = `${px(2.6)}px Arial`;
+  const period = `${fmtDt(session?.startedAt)}${session?.endedAt ? ' — ' + fmtDt(session.endedAt) : ''}`;
+  const dur = session?.durationMin != null ? ` · Длительность: ${fmtMin(session.durationMin)}` : '';
+  ctx.fillText(`Цикл: ${period}${dur}`, left, px(PAGE.margin + 9.5));
+
+  ctx.textAlign = 'right';
+  if (targetTemp != null) {
+    ctx.fillText(`Целевая T: ${fmtTemp(targetTemp)}`, right, px(PAGE.margin + 4.5));
+  }
+  const holdAvg = calcHoldAvgTemp(details, targetTemp);
+  if (holdAvg != null) {
+    ctx.fillText(`Средняя за выдержку: ${fmtTemp(holdAvg)}`, right, px(PAGE.margin + 9.5));
+  }
+
+  // Разделитель шапки
+  const sepY = px(PAGE.margin + PAGE.headerH);
+  ctx.strokeStyle = '#333333';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(left, sepY);
+  ctx.lineTo(right, sepY);
+  ctx.stroke();
+
+  // График — ровно в отведённую область, пропорции зафиксированы размерами снимка
+  ctx.drawImage(img, left, px(PAGE.margin + PAGE.headerH + PAGE.headerGap), chartWpx, chartHpx);
+
+  // Подвал
+  ctx.fillStyle = '#777777';
+  ctx.font = `${px(2.4)}px Arial`;
+  const baseY = canvas.height - px(PAGE.margin) - px(1);
+  ctx.textAlign = 'left';
+  ctx.fillText(`Сформировано: ${new Date().toLocaleString('ru-RU')}`, left, baseY);
+  ctx.textAlign = 'right';
+  ctx.fillText('Страница 1 / 1', right, baseY);
+
+  return canvas.toDataURL('image/png');
+}
+
+async function exportReportPdf(chart, exportTheme, meta) {
+  const dataUrl = await renderReportPage(chart, exportTheme, meta);
+  const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+  pdf.addImage(dataUrl, 'PNG', 0, 0, PAGE.w, PAGE.h, undefined, 'FAST');
+  const dateStr = meta.session?.startedAt?.slice(0, 10) || 'report';
+  pdf.save(`Отпуск_Печь${meta.session?.furnaceNo ?? ''}_${dateStr}.pdf`);
+}
+
+async function printReport(chart, exportTheme, meta) {
+  const dataUrl = await renderReportPage(chart, exportTheme, meta);
+
+  const iframe = document.createElement('iframe');
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentDocument;
+  doc.open();
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { size: A4 landscape; margin: 0; }
+    html, body { margin: 0; padding: 0; }
+    img { display: block; width: 297mm; height: 210mm; }
+  </style></head><body><img src="${dataUrl}"></body></html>`);
+  doc.close();
+
+  const cleanup = () => { if (iframe.parentNode) iframe.parentNode.removeChild(iframe); };
+  const doPrint = () => {
+    iframe.contentWindow.addEventListener('afterprint', cleanup, { once: true });
+    setTimeout(cleanup, 60000); // страховка, если afterprint не сработает
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+  };
+
+  const img = doc.querySelector('img');
+  if (img.complete && img.naturalWidth > 0) doPrint();
+  else { img.onload = doPrint; img.onerror = cleanup; }
+}
+
+// ---------------------------------------------------------------------------
 function SessionDetail({ session, details, loading, onClose, furnaceNo, onLoadDetails }) {
   const [view, setView] = useState('chart');
   const [coolingMin, setCoolingMin] = useState(0);
@@ -552,53 +593,16 @@ function SessionDetail({ session, details, loading, onClose, furnaceNo, onLoadDe
   };
 
    
-  useEffect(() => {
-    const style = document.createElement('style');
-    style.textContent = `
-      /* Полноэкранный режим */
-      :fullscreen { background: #161b22; }
-      :fullscreen .highcharts-react-container,
-      :fullscreen .highcharts-container { width: 100vw !important; height: 100vh !important; }
-      
-      /* ✅ Печать: белый фон, скрыть всё кроме графика */
-      @media print {
-        body * {
-          visibility: hidden !important;
-        }
-        .highcharts-container,
-        .highcharts-container * {
-          visibility: visible !important;
-        }
-        .highcharts-container {
-          position: absolute !important;
-          left: 0 !important;
-          top: 0 !important;
-          width: 100% !important;
-          background: #ffffff !important;
-        }
-        /* Принудительно белый фон SVG */
-        .highcharts-background {
-          fill: #ffffff !important;
-        }
-        /* Скрыть кнопку экспорта при печати */
-        .highcharts-button {
-          display: none !important;
-        }
-        /* Светлые цвета текста для печати */
-        .highcharts-title {
-          color: #000000 !important;
-          fill: #000000 !important;
-        }
-        .highcharts-axis-labels text,
-        .highcharts-legend-item text {
-          color: #333333 !important;
-          fill: #333333 !important;
-        }
-      }
-    `;
-    document.head.appendChild(style);
-    return () => document.head.removeChild(style);
-  }, []);
+    useEffect(() => {
+      const style = document.createElement('style');
+      style.textContent = `
+        :fullscreen { background: #161b22; }
+        :fullscreen .highcharts-react-container,
+        :fullscreen .highcharts-container { width: 100vw !important; height: 100vh !important; }
+      `;
+      document.head.appendChild(style);
+      return () => document.head.removeChild(style);
+    }, []);
 
   return (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>

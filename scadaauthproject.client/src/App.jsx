@@ -1,271 +1,252 @@
 // src/App.jsx
-
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { CssBaseline, ThemeProvider, CircularProgress, Box } from '@mui/material';
+
+// ─── Ядро (статично, грузится сразу) ─────────────────────────────
 import { AuthProvider } from './context/AuthContext';
-import { CssBaseline, ThemeProvider } from '@mui/material';
 import { RoutePermissionsProvider } from './components/RoutePermissionsContext';
 import theme from './theme';
-
 import MainLayout from './components/MainLayout';
 import ProtectedRoute from './components/ProtectedRoute';
 import Login from './components/Login';
 import Register from './components/Register';
 
-// Компоненты управления
-import RolesManager from './components/RolesManager';
-import RolePermissionsManager from './components/RolePermissionsManager';
-import RoutePermissionsManager from './components/RoutePermissionsManager';
-import UsersList from './components/UsersList';
+// ─── Ленивые страницы ────────────────────────────────────────────
+const RolesManager           = lazy(() => import('./components/RolesManager'));
+const RolePermissionsManager = lazy(() => import('./components/RolePermissionsManager'));
+const RoutePermissionsManager = lazy(() => import('./components/RoutePermissionsManager'));
+const UsersList              = lazy(() => import('./components/UsersList'));
 
-// Страницы
-import AnnealingSchedulePage from './pages/AnnealingSchedulePage';
-import CassetteManagementPage from './pages/CassetteManagementPage';
-import ImportPage from './pages/ImportPage';
-import InputDataView from './pages/InputDataView';
-import AnnealingBatchPlanPage from './pages/AnnealingBatchPlanPage';
-import SheetStatusUpdater from './pages/SheetStatusUpdater';
-import AnnealingReportPage from './pages/AnnealingReportPage';
-import AnnealingPlanPage from './pages/AnnealingPlanPage';
-import HMI from './pages/QuenchingHMI';
-import MeasurementHMI from './pages/MeasurementHMI';
-import TemperingHMI from './pages/TemperingHMI';
-import TemperingHeatReport from './pages/TemperingHeatReport';
-import Defect from './pages/DefectsPage';
-import CassetteBuilder from './pages/CassetteBuilder';
-import OperatorWorkplace from './pages/OperatorWorkplace';
-import CassetteHistoryPage from './pages/CassetteHistoryPage';
-import LineMonitoringHMI from './pages/LineMonitoringHMI';
-import CassetteEditPage from './pages/CassetteEditPage';
-import BatchPassportPage from './pages/BatchPassportPage';
+const AnnealingSchedulePage  = lazy(() => import('./pages/AnnealingSchedulePage'));
+const CassetteManagementPage = lazy(() => import('./pages/CassetteManagementPage'));
+const ImportPage             = lazy(() => import('./pages/ImportPage'));
+const InputDataView          = lazy(() => import('./pages/InputDataView'));
+const AnnealingBatchPlanPage = lazy(() => import('./pages/AnnealingBatchPlanPage'));
+const SheetStatusUpdater     = lazy(() => import('./pages/SheetStatusUpdater'));
+const AnnealingReportPage    = lazy(() => import('./pages/AnnealingReportPage'));
+const AnnealingPlanPage      = lazy(() => import('./pages/AnnealingPlanPage'));
+const HMI                    = lazy(() => import('./pages/QuenchingHMI'));
+const MeasurementHMI         = lazy(() => import('./pages/MeasurementHMI'));
+const TemperingHMI           = lazy(() => import('./pages/TemperingHMI'));
+const TemperingHeatReport    = lazy(() => import('./pages/TemperingHeatReport'));
+const TemperingReport        = lazy(() => import('./components/Furnace/TemperingReport'));
+const Defect                 = lazy(() => import('./pages/DefectsPage'));
+const CassetteBuilder        = lazy(() => import('./pages/CassetteBuilder'));
+const OperatorWorkplace      = lazy(() => import('./pages/OperatorWorkplace'));
+const CassetteHistoryPage    = lazy(() => import('./pages/CassetteHistoryPage'));
+const LineMonitoringHMI      = lazy(() => import('./pages/LineMonitoringHMI'));
+const CassetteEditPage       = lazy(() => import('./pages/CassetteEditPage'));
+const BatchPassportPage      = lazy(() => import('./pages/BatchPassportPage'));
+const FurnaceSessionsList    = lazy(() => import('./components/Furnace/FurnaceSessionsList'));
+const FurnaceReport          = lazy(() => import('./components/Furnace/FurnaceReport'));
+const QuenchingReport        = lazy(() => import('./components/Furnace/QuenchingReport'));
+const SheetCustomerReport    = lazy(() => import('./components/Furnace/SheetCustomerReport'));
+const SheetEditPage          = lazy(() => import('./pages/SheetEditPage')); // ✅ ДОБАВЛЕНО: страница редактирования листа
 
-import FurnaceSessionsList from './components/Furnace/FurnaceSessionsList';
-import FurnaceReport from './components/Furnace/FurnaceReport';
-
-import QuenchingReport from './components/Furnace/QuenchingReport';
-import SheetCustomerReport from './components/Furnace/SheetCustomerReport';
-import TemperingReport from './components/Furnace/TemperingReport';
-
-
-
+// Единый fallback
+const LazyFallback = () => (
+  <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', bgcolor: '#0d1117' }}>
+    <CircularProgress />
+  </Box>
+);
 
 const Unauthorized = () => (
-    <div style={{ padding: 32, textAlign: 'center' }}>
-        <h2>Доступ запрещён</h2>
-        <p>У вас нет прав для просмотра этой страницы.</p>
-    </div>
+  <div style={{ padding: 32, textAlign: 'center' }}>
+    <h2>Доступ запрещён</h2>
+    <p>У вас нет прав для просмотра этой страницы.</p>
+  </div>
 );
 
 const App = () => (
-    <BrowserRouter>
-        <ThemeProvider theme={theme}>
-            <CssBaseline />
-            <AuthProvider>
-                <RoutePermissionsProvider>
-                    <Routes>
-                        {/* Публичные маршруты */}
-                        <Route path="/login" element={<Login />} />
-                        <Route path="/unauthorized" element={<Unauthorized />} />
-						<Route path="/tempering/report" element={<TemperingReport />} />
-                        
-                        {/* Все защищённые маршруты вложены в MainLayout */}
-                        <Route
-                            path="/"
-                            element={
-                                <ProtectedRoute>
-                                    <MainLayout />
-                                </ProtectedRoute>
-                            }
-                        >
-                            {/* Дашборд — рендерится внутри MainLayout по роли */}
-                            <Route index element={null} />
+  <BrowserRouter>
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <AuthProvider>
+        <RoutePermissionsProvider>
+          <Routes>
+            {/* Публичные */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/unauthorized" element={<Unauthorized />} />
+            <Route path="/tempering/report" element={
+              <Suspense fallback={<LazyFallback />}><TemperingReport /></Suspense>
+            } />
 
-                            {/* Регистрация пользователя — только superadmin и developer */}
-                            <Route
-                                path="register"
-                                element={
-                                    <ProtectedRoute
-                                        allowedRoles={['superadmin', 'developer']}
-                                        requireRouteAccess={false}
-                                    >
-                                        <Register />
-                                    </ProtectedRoute>
-                                }
-                            />
+            {/* Защищённые, вложены в MainLayout */}
+            <Route
+              path="/"
+              element={
+                <ProtectedRoute>
+                  <MainLayout />
+                </ProtectedRoute>
+              }
+            >
+              <Route index element={null} />
 
-                            {/* Управление пользователями */}
-                            <Route
-                                path="users"
-                                element={
-                                    <ProtectedRoute>
-                                        <UsersList />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="register" element={
+                <ProtectedRoute allowedRoles={['superadmin', 'developer']} requireRouteAccess={false}>
+                  <Suspense fallback={<LazyFallback />}>
+                    <Register />
+                  </Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Управление ролями */}
-                            <Route
-                                path="roles"
-                                element={
-                                    <ProtectedRoute>
-                                        <RolesManager />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="users" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><UsersList /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="roles" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><RolesManager /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="permissions" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><RolePermissionsManager /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="route-permissions" element={
+                <ProtectedRoute allowedRoles={['superadmin', 'developer']} requireRouteAccess={false}>
+                  <Suspense fallback={<LazyFallback />}><RoutePermissionsManager /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Управление правами ролей */}
-                            <Route
-                                path="permissions"
-                                element={
-                                    <ProtectedRoute>
-                                        <RolePermissionsManager />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="input-data" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><InputDataView /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="import" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><ImportPage /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="annealing-batch-plan" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><AnnealingBatchPlanPage /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="annealing-schedule" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><AnnealingSchedulePage /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="annealing-report" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><AnnealingReportPage /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="AnnealingPlan-cassete" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><AnnealingPlanPage /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Управление маршрутами — только superadmin и developer,
-                  не проверяем hasRoute т.к. это служебная страница */}
-                            <Route
-                                path="route-permissions"
-                                element={
-                                    <ProtectedRoute
-                                        allowedRoles={['superadmin', 'developer']}
-                                        requireRouteAccess={false}
-                                    >
-                                        <RoutePermissionsManager />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="HMI" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><HMI /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="LineMonitoringHMI" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><LineMonitoringHMI /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="measurement-hmi" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><MeasurementHMI /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Входные данные */}
-                            <Route
-                                path="input-data"
-                                element={
-                                    <ProtectedRoute>
-                                        <InputDataView />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="cassette-management" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><CassetteManagementPage /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="CassetteEditPage" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><CassetteEditPage /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="BatchPassportPage" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><BatchPassportPage /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Импорт данных из Excel */}
-                            <Route
-                                path="import"
-                                element={
-                                    <ProtectedRoute>
-                                        <ImportPage />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="sheet-status-updater" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><SheetStatusUpdater /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="furnace/sessions" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><FurnaceSessionsList /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="furnace/report" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><FurnaceReport /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="quenching/report" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><QuenchingReport /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="sheet-report" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><SheetCustomerReport /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* План закалки (batch) */}
-                            <Route
-                                path="annealing-batch-plan"
-                                element={
-                                    <ProtectedRoute>
-                                        <AnnealingBatchPlanPage />
-                                    </ProtectedRoute>
-                                }
-                            />
+              {/* ✅ ДОБАВЛЕНО: редактирование листа — только master/superadmin/developer,
+                  requireRouteAccess={false}, чтобы не зависеть от настройки прав маршрутов */}
+              <Route path="sheet-edit" element={
+                <ProtectedRoute allowedRoles={['master', 'superadmin', 'developer']} requireRouteAccess={false}>
+                  <Suspense fallback={<LazyFallback />}><SheetEditPage /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Расписание закалки */}
-                            <Route
-                                path="annealing-schedule"
-                                element={
-                                    <ProtectedRoute>
-                                        <AnnealingSchedulePage />
-                                    </ProtectedRoute>
-                                }
-                            />
+              <Route path="tempering-hmi" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><TemperingHMI /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="TemperingHeatReport" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><TemperingHeatReport /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="Defect" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><Defect /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="CassetteBuilder" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><CassetteBuilder /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="OperatorWorkplace" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><OperatorWorkplace /></Suspense>
+                </ProtectedRoute>
+              } />
+              <Route path="CassetteHistoryPage" element={
+                <ProtectedRoute>
+                  <Suspense fallback={<LazyFallback />}><CassetteHistoryPage /></Suspense>
+                </ProtectedRoute>
+              } />
 
-                            {/* Отчёт по закалке */}
-                            <Route
-                                path="annealing-report"
-                                element={
-                                    <ProtectedRoute>
-                                        <AnnealingReportPage />
-                                    </ProtectedRoute>
-                                }
-                            />
-
-                            {/* План отпуска (AnnealingPlan по кассетам) */}
-                            <Route
-                                path="AnnealingPlan-cassete"
-                                element={
-                                    <ProtectedRoute>
-                                        <AnnealingPlanPage />
-                                    </ProtectedRoute>
-                                }
-                            />
-
-                            {/* HMI оператора */}
-                            <Route
-                                path="HMI"
-                                element={
-                                    <ProtectedRoute>
-                                        <HMI />
-                                    </ProtectedRoute>
-                                }
-                            />
-                            <Route path="LineMonitoringHMI" element={<ProtectedRoute><LineMonitoringHMI /></ProtectedRoute>} />
-                            <Route 
-                                path="measurement-hmi" element={
-                                <ProtectedRoute>
-                                    <MeasurementHMI />
-                                </ProtectedRoute>
-                                } 
-                            />
-                            {/* Управление кассетами */}
-                            <Route
-                                path="cassette-management"
-                                element={
-                                    <ProtectedRoute>
-                                        <CassetteManagementPage />
-                                    </ProtectedRoute>
-                                }
-                            />
-
-                            {/* Редактирование кассет */}
-                            <Route
-                                path="CassetteEditPage"
-                                element={
-                                    <ProtectedRoute>
-                                        <CassetteEditPage />
-                                    </ProtectedRoute>
-                                }
-                            />
-                            {/* Ленины таблицы */}
-                            <Route
-                                path="BatchPassportPage"
-                                element={
-                                    <ProtectedRoute>
-                                        <BatchPassportPage />
-                                    </ProtectedRoute>
-                                }
-                            />
-
-                            {/* Изменение статусов листов */}
-                            <Route path="sheet-status-updater" element={<ProtectedRoute><SheetStatusUpdater /></ProtectedRoute>}/>
-
-                            <Route path="furnace/sessions" element={<ProtectedRoute><FurnaceSessionsList /></ProtectedRoute>} />
-                            <Route path="furnace/report" element={<ProtectedRoute><FurnaceReport /></ProtectedRoute>} />
-                            <Route path="quenching/report" element={<ProtectedRoute><QuenchingReport /></ProtectedRoute>} />   
-                            <Route path="sheet-report" element={<ProtectedRoute><SheetCustomerReport /></ProtectedRoute>} />  
-                            <Route path="tempering-hmi" element={<ProtectedRoute><TemperingHMI /></ProtectedRoute>} />
-							<Route path="TemperingHeatReport" element={<ProtectedRoute><TemperingHeatReport /></ProtectedRoute>} />
-							<Route path="Defect" element={<ProtectedRoute><Defect /></ProtectedRoute>} />
-							<Route path="CassetteBuilder" element={<ProtectedRoute><CassetteBuilder /></ProtectedRoute>} />
-							<Route path="OperatorWorkplace" element={<ProtectedRoute><OperatorWorkplace /></ProtectedRoute>} />
-							<Route path="CassetteHistoryPage" element={<ProtectedRoute><CassetteHistoryPage /></ProtectedRoute>} />
-							
-							
-                            {/* Фолбэк — любой неизвестный путь */}
-                            <Route path="*" element={<Navigate to="/unauthorized" replace />} />
-                        </Route>
-                    </Routes>
-                </RoutePermissionsProvider>
-            </AuthProvider>
-        </ThemeProvider>
-    </BrowserRouter>
+              <Route path="*" element={<Navigate to="/unauthorized" replace />} />
+            </Route>
+          </Routes>
+        </RoutePermissionsProvider>
+      </AuthProvider>
+    </ThemeProvider>
+  </BrowserRouter>
 );
 
 export default App;

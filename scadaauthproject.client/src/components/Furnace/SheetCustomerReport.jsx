@@ -1,28 +1,26 @@
 // src/components/Reports/SheetCustomerReport.jsx
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, memo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Box, Paper, Grid, Typography, Chip, Divider, Button,
   CircularProgress, Alert, Stack,
 } from '@mui/material';
-import { Print, ArrowBack } from '@mui/icons-material';
+import { Print, ArrowBack, Edit as EditIcon } from '@mui/icons-material';
 import Highcharts from 'highcharts';
 import HighchartsReact from 'highcharts-react-official';
-import Exporting  from 'highcharts/modules/exporting';
+import Exporting from 'highcharts/modules/exporting';
 import ExportData from 'highcharts/modules/export-data';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
 import PrintStyles from '../PrintStyles';
-import { furnaceApi }   from '../../api/furnaceApi';
+import { furnaceApi } from '../../api/furnaceApi';
 import { quenchingApi } from '../../api/quenchingApi';
 import api from '../../api';
 import { generateSheetPdf } from '../../pdf/SheetPdfGenerator';
 
-if (typeof Exporting  === 'function') Exporting(Highcharts);
+if (typeof Exporting === 'function') Exporting(Highcharts);
 if (typeof ExportData === 'function') ExportData(Highcharts);
 
 // ---------------------------------------------------------------------------
-// Утилиты — идентично FurnaceReport / QuenchingReport
+// Утилиты
 // ---------------------------------------------------------------------------
 const fmtDate = (d) => d
   ? new Date(d).toLocaleString('ru-RU', {
@@ -31,14 +29,14 @@ const fmtDate = (d) => d
     })
   : '—';
 
-const fmtMin  = (v) => v  != null ? `${Number(v).toFixed(1)} мин` : '—';
-const fmtTemp = (v) => v  != null ? `${Number(v).toFixed(1)} °C`  : '—';
+const fmtMin  = (v) => v != null ? `${Number(v).toFixed(1)} мин` : '—';
+const fmtTemp = (v) => v != null ? `${Number(v).toFixed(1)} °C`  : '—';
 const fmtVal  = (v, dec = 2, unit = '') =>
   v != null ? `${Number(v).toFixed(dec)}${unit ? ' ' + unit : ''}` : null;
 
 // Разница во времени → «1ч 23м 45с» / «23м 45с» / «45с»
 const fmtElapsed = (ms) => {
-  if (ms == null || ms < 0) return null;          // точка раньше старта — не показываем
+  if (ms == null || ms < 0) return null;
   const total = Math.floor(ms / 1000);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
@@ -50,7 +48,6 @@ const fmtElapsed = (ms) => {
 };
 
 // Фабрика formatter'а тултипа. startTs — timestamp загрузки листа в печь (мс).
-// Возвращаем функцию, у которой this = контекст Highcharts tooltip.
 const makeTooltipFormatter = (startTs) => function () {
   const chart   = this.chart || this.points?.[0]?.series?.chart;
   const dateStr = chart ? chart.time.dateFormat('%d.%m.%Y %H:%M:%S', this.x) : '';
@@ -81,9 +78,6 @@ const fmtSec = (v) => {
   return m > 0 ? `${m} мин ${s % 60} с` : `${s} с`;
 };
 
-//const fmtVal = (v, dec = 2, unit = '') =>
-//  v != null ? `${Number(v).toFixed(dec)}${unit ? ' ' + unit : ''}` : null;
-
 const safeJson = (val) => {
   if (!val) return null;
   if (typeof val === 'object') return val;
@@ -103,7 +97,63 @@ const getTimestamps = (tempsObj) => {
 };
 
 // ---------------------------------------------------------------------------
-// Константы зон — идентично FurnaceReport
+// ⚡ Прореживание min/max: концы сегментов, пики и null-разрывы сохраняются
+// ---------------------------------------------------------------------------
+const MAX_CHART_POINTS = 2000;
+
+function downsampleMinMax(data, maxPoints = MAX_CHART_POINTS) {
+  const n = data.length;
+  if (n <= maxPoints) return data;
+
+  const out = [];
+
+  // [from, to) — непрерывный сегмент без null
+  const flushSegment = (from, to) => {
+    const len = to - from;
+    if (len <= 2) {
+      for (let i = from; i < to; i++) out.push(data[i]);
+      return;
+    }
+    const budget = Math.max(2, Math.round(maxPoints * len / n));
+    if (len <= budget) {
+      for (let i = from; i < to; i++) out.push(data[i]);
+      return;
+    }
+    const bucket = Math.ceil(len / (budget / 2));
+    out.push(data[from]);
+    for (let i = from + 1; i < to - 1; i += bucket) {
+      let lo = null, hi = null;
+      const end = Math.min(i + bucket, to - 1);
+      for (let j = i; j < end; j++) {
+        const p = data[j];
+        if (p[1] == null) continue;
+        if (!lo || p[1] < lo[1]) lo = p;
+        if (!hi || p[1] > hi[1]) hi = p;
+      }
+      if (lo && hi) {
+        const [a, b] = lo[0] <= hi[0] ? [lo, hi] : [hi, lo];
+        out.push(a);
+        if (b !== a) out.push(b);
+      }
+    }
+    out.push(data[to - 1]);
+  };
+
+  let segStart = 0;
+  for (let i = 0; i < n; i++) {
+    if (data[i][1] == null) {
+      if (i > segStart) flushSegment(segStart, i);
+      // один null-маркер на разрыв, без серий null подряд
+      if (out.length === 0 || out[out.length - 1][1] != null) out.push(data[i]);
+      segStart = i + 1;
+    }
+  }
+  if (segStart < n) flushSegment(segStart, n);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Константы зон
 // ---------------------------------------------------------------------------
 const SERIES = {
   Z1: [
@@ -132,19 +182,9 @@ const SERIES = {
   ],
 };
 
-const REF_KEYS = {
-  Z1: 'z1_1_ref',
-  Z2: 'z2_1_ref',
-  Z3: 'z3_1_ref',
-  Z4: 'z4_1_ref',
-};
+const REF_KEYS = { Z1: 'z1_1_ref', Z2: 'z2_1_ref', Z3: 'z3_1_ref', Z4: 'z4_1_ref' };
 
-const ZONE_COLORS = {
-  Z1: '#1565c0',
-  Z2: '#00695c',
-  Z3: '#bf360c',
-  Z4: '#b71c1c',
-};
+const ZONE_COLORS = { Z1: '#1565c0', Z2: '#00695c', Z3: '#bf360c', Z4: '#b71c1c' };
 
 const EXPORT_BUTTONS = {
   contextButton: {
@@ -156,11 +196,12 @@ const EXPORT_BUTTONS = {
   },
 };
 
+const CHART_CONTAINER_PROPS = { style: { height: '320px' } };
+
 // ---------------------------------------------------------------------------
-// Чарт-утилиты — идентично FurnaceReport
+// Чарт-утилиты (данные уже нормализованы, timestamps предпосчитаны)
 // ---------------------------------------------------------------------------
-const computeZoneAvg = (normalized, seriesDef) => {
-  const timestamps = getTimestamps(normalized);
+const computeZoneAvg = (timestamps, normalized, seriesDef) => {
   if (!timestamps.length) return null;
   const arrays = seriesDef
     .filter(s => normalized[s.key]?.length)
@@ -184,14 +225,13 @@ const trimToRecovery = (avgData, minDropDeg = 5) => {
 
 const buildContinuousSeries = (zonesDef) => {
   const allPoints = [];
-  zonesDef.forEach(({ tempsObj, seriesDef, color }, zIdx) => {
-    const normalized = normalizeKeys(tempsObj);
-    if (!normalized) return;
-    const avgData = computeZoneAvg(normalized, seriesDef);
+  zonesDef.forEach(({ tempsObj, timestamps, seriesDef, color }) => {
+    if (!tempsObj || !timestamps?.length) return;
+    const avgData = computeZoneAvg(timestamps, tempsObj, seriesDef);
     if (!avgData) return;
     const trimmed = trimToRecovery(avgData);
     trimmed?.forEach(([ts, val]) => {
-      if (val != null) allPoints.push({ ts, val, color, zIdx });
+      if (val != null) allPoints.push({ ts, val, color });
     });
   });
   if (!allPoints.length) return null;
@@ -212,9 +252,9 @@ const buildContinuousSeries = (zonesDef) => {
 };
 
 // ---------------------------------------------------------------------------
-// Сводный график нагрева — аналог CombinedChart из FurnaceReport
+// Сводный график нагрева
 // ---------------------------------------------------------------------------
-const HeatingCombinedChart = ({ zones, chartRef, startTs = null }) => {
+const HeatingCombinedChart = memo(({ zones, chartRef, startTs = null }) => {
   const options = useMemo(() => {
     const profile = buildContinuousSeries(zones);
     if (!profile) return null;
@@ -223,9 +263,9 @@ const HeatingCombinedChart = ({ zones, chartRef, startTs = null }) => {
       name:      'Средняя температура',
       lineWidth: 2.5,
       color:     profile.lastColor,
-      zones:     profile.hcZones,
+      zones:     profile.hcZones,   // пороги по оси X — прореживание их не ломает
       zoneAxis:  'x',
-      data:      profile.data,
+      data:      downsampleMinMax(profile.data),
       marker:    { enabled: false },
       tooltip:   { valueSuffix: ' °C', valueDecimals: 1 },
       zIndex:    5,
@@ -233,12 +273,9 @@ const HeatingCombinedChart = ({ zones, chartRef, startTs = null }) => {
 
     // Задание — из всех зон в единую карту, начиная с первой точки профиля
     const refMap = new Map();
-    for (const { tempsObj, refKey } of zones) {
-      const normalized = normalizeKeys(tempsObj);
-      if (!normalized) continue;
-      const timestamps = getTimestamps(normalized);
-      const refData    = normalized[refKey];
-      if (!refData?.length) continue;
+    for (const { tempsObj, timestamps, refKey } of zones) {
+      const refData = tempsObj?.[refKey];
+      if (!refData?.length || !timestamps?.length) continue;
       timestamps.forEach((ts, i) => { if (refData[i] != null) refMap.set(ts, refData[i]); });
     }
     if (refMap.size) {
@@ -253,34 +290,30 @@ const HeatingCombinedChart = ({ zones, chartRef, startTs = null }) => {
           lineWidth: 2,
           dashStyle: 'ShortDash',
           zIndex:    10,
-          data:      refSorted,
+          data:      downsampleMinMax(refSorted),
           marker:    { enabled: false },
           tooltip:   { valueSuffix: ' °C', valueDecimals: 0 },
           dataLabels: {
-                        enabled: true,
-                        formatter() {
-                          const i = this.point.index;
-                          const last = this.series.data.length - 1;
-                          if (i === 0 || i === last) {
-                            return `${Math.round(this.y)} °C`;
-                          }
-                          return null;
-                        },
-                        style: {
-                          fontSize: '14px',
-                          fontWeight: '700',
-                          color: '#212121',
-                          textOutline: '2px white',
-                        },
-                      },
+            enabled: true,
+            formatter() {
+              const i = this.point.index;
+              const last = this.series.data.length - 1;
+              if (i === 0 || i === last) return `${Math.round(this.y)} °C`;
+              return null;
+            },
+            style: {
+              fontSize: '14px',
+              fontWeight: '700',
+              color: '#212121',
+              textOutline: '2px white',
+            },
+          },
         });
       }
     }
 
     return {
-      time: {
-      timezone: 'Asia/Yekaterinburg'
-    },
+      time: { timezone: 'Asia/Yekaterinburg' },
       chart: {
         type: 'line', height: 320, zoomType: 'x', animation: false,
         backgroundColor: '#fff',
@@ -297,16 +330,15 @@ const HeatingCombinedChart = ({ zones, chartRef, startTs = null }) => {
         gridLineColor: '#e0e0e0',
         labels:        { style: { fontSize: '11px' } },
       },
-     tooltip:  { shared: true, useHTML: true, formatter: makeTooltipFormatter(startTs), style: { fontSize: '12px' } },
-      legend:   { enabled: true, itemStyle: { fontSize: '12px', color: '#333' } },
+      tooltip: { shared: true, useHTML: true, formatter: makeTooltipFormatter(startTs), style: { fontSize: '12px' } },
+      legend:  { enabled: true, itemStyle: { fontSize: '12px', color: '#333' } },
       plotOptions: {
-        series: { boostThreshold: 300, turboThreshold: 0, animation: false, connectNulls: false },
+        series: { turboThreshold: 0, animation: false, connectNulls: false },
       },
-      boost:     { enabled: true, useGPUTranslations: true, seriesThreshold: 1 },
       exporting: { enabled: true, buttons: EXPORT_BUTTONS },
       series,
     };
-  }, [zones]);
+  }, [zones, startTs]);
 
   if (!options) {
     return (
@@ -321,31 +353,15 @@ const HeatingCombinedChart = ({ zones, chartRef, startTs = null }) => {
       ref={chartRef}
       highcharts={Highcharts}
       options={options}
-      containerProps={{ style: { height: '320px' } }}
+      containerProps={CHART_CONTAINER_PROPS}
     />
   );
-};
-
-// ---------------------------------------------------------------------------
-// Строка значения в карточке — аналог паттерна из ZoneColumn
-// ---------------------------------------------------------------------------
-const ValueRow = ({ label, value, color }) => (
-  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 0.25 }}>
-    <Typography variant="caption" color="text.secondary">{label}</Typography>
-    <Typography
-      variant="caption" fontWeight={700} fontFamily="monospace"
-      sx={{ color: value != null ? (color ?? 'text.primary') : 'text.disabled' }}
-    >
-      {value ?? '—'}
-    </Typography>
-  </Box>
-);
-
+});
 
 // ---------------------------------------------------------------------------
 // График отпуска
 // ---------------------------------------------------------------------------
-const TemperingChart = ({ tempData, chartRef, startTs = null }) => {
+const TemperingChart = memo(({ tempData, chartRef, startTs = null }) => {
   const options = useMemo(() => {
     if (!tempData || tempData.length === 0) return null;
 
@@ -355,22 +371,14 @@ const TemperingChart = ({ tempData, chartRef, startTs = null }) => {
         return [new Date(d.time).getTime(), val != null ? Number(val) : null];
       });
 
-    const refData = toChartData('tempRef');
+    // ⚡ прореживаем ДО расчёта индексов подписей
+    const refData = downsampleMinMax(toChartData('tempRef'));
+    const actData = downsampleMinMax(toChartData('tempAct'));
 
-    // ── Предвычисляем индексы точек, которые надо подписать ──
     const labelIdx = (() => {
       const set = new Set();
       if (!refData.length) return set;
-
-      // первая и последняя НЕПУСТЫЕ точки
       const firstNZ = refData.findIndex(p => p[1] != null);
-      let lastNZ = -1;
-      for (let i = refData.length - 1; i >= 0; i--) {
-        if (refData[i][1] != null) { lastNZ = i; break; }
-      };
-     /* if (firstNZ >= 0) set.add(firstNZ);
-      if (lastNZ  >= 0) set.add(lastNZ);*/
-
       // индекс максимума = целевая температура выдержки
       let maxI = firstNZ >= 0 ? firstNZ : 0;
       for (let i = 0; i < refData.length; i++) {
@@ -378,54 +386,39 @@ const TemperingChart = ({ tempData, chartRef, startTs = null }) => {
         if (v != null && (m == null || v > m)) maxI = i;
       }
       set.add(maxI);
-
-      // ступеньки (на случай ступенчатого задания)
-     /* const STEP = 2; // °C за один шаг
-      let lastLabeledVal = refData[firstNZ]?.[1] ?? null;
-      for (let i = (firstNZ >= 0 ? firstNZ + 1 : 1); i < refData.length; i++) {
-        const v = refData[i][1];
-        if (v == null) continue;
-        if (lastLabeledVal != null && Math.abs(v - lastLabeledVal) > STEP) {
-          set.add(i);
-          lastLabeledVal = v;
-        }
-      }*/
       return set;
     })();
 
+    // на больших данных spline дороже line, визуально идентичны
+    const chartType = tempData.length > 3000 ? 'line' : 'spline';
+
     return {
       time: { timezone: 'Asia/Yekaterinburg' },
-      chart: { type: 'spline', height: 320, zoomType: 'xy', animation: false, backgroundColor: '#fff' },
+      chart: { type: chartType, height: 320, zoomType: 'xy', animation: false, backgroundColor: '#fff' },
       title: { text: null },
       credits: { enabled: false },
       xAxis: {
         type: 'datetime', crosshair: true,
         dateTimeLabelFormats: {
           second: '%H:%M:%S', minute: '%H:%M', hour: '%H:%M',
-          day: '%d.%m', week: '%d.%m', month: '%m.%Y', year: '%Y'
+          day: '%d.%m', week: '%d.%m', month: '%m.%Y', year: '%Y',
         },
-        labels: { format: '{value:%H:%M}', style: { fontSize: '11px' } }
+        labels: { format: '{value:%H:%M}', style: { fontSize: '11px' } },
       },
       yAxis: {
         title: { text: '°C', style: { color: '#555' } }, min: 0,
-        gridLineColor: '#e0e0e0', labels: { style: { fontSize: '11px' } }
+        gridLineColor: '#e0e0e0', labels: { style: { fontSize: '11px' } },
       },
-     /* tooltip: {
-        shared: true, crosshairs: true, xDateFormat: '%d.%m.%Y %H:%M:%S',
-        valueSuffix: ' °C', style: { fontSize: '12px' }
-      },*/
       tooltip: {
-  shared: true, crosshairs: true, useHTML: true,
-  formatter: makeTooltipFormatter(startTs),
-  style: { fontSize: '12px' },
-},
+        shared: true, crosshairs: true, useHTML: true,
+        formatter: makeTooltipFormatter(startTs),
+        style: { fontSize: '12px' },
+      },
       legend: { enabled: true, itemStyle: { fontSize: '12px', color: '#333' } },
       plotOptions: {
-        series: { boostThreshold: 300, marker: { enabled: false }, animation: false, connectNulls: false }
+        series: { turboThreshold: 0, marker: { enabled: false }, animation: false, connectNulls: false },
       },
-      boost: { enabled: true, useGPUTranslations: true },
       exporting: { enabled: true, buttons: EXPORT_BUTTONS },
-
       series: [
         {
           name: 'Заданная',
@@ -436,10 +429,10 @@ const TemperingChart = ({ tempData, chartRef, startTs = null }) => {
           tooltip: { valueSuffix: ' °C', valueDecimals: 1 },
           dataLabels: {
             enabled: true,
-            allowOverlap: false,           // скроет дубли, если max и last совпали
+            allowOverlap: false,
             formatter() {
-              if (this.y == null) return null;                 // guard от null-точек
-              if (!labelIdx.has(this.point.index)) return null; // рисуем только ключевые
+              if (this.y == null) return null;
+              if (!labelIdx.has(this.point.index)) return null;
               return `${Math.round(this.y)} °C`;
             },
             align: 'left',
@@ -455,14 +448,14 @@ const TemperingChart = ({ tempData, chartRef, startTs = null }) => {
         },
         {
           name: 'Фактическая',
-          data: toChartData('tempAct'),
+          data: actData,
           color: '#d29922',
           lineWidth: 2,
           tooltip: { valueSuffix: ' °C', valueDecimals: 1 },
         },
       ],
     };
-  }, [tempData]);
+  }, [tempData, startTs]);
 
   if (!options)
     return <Alert severity="info" sx={{ m: 1 }}>Температурные данные отпуска отсутствуют</Alert>;
@@ -472,10 +465,11 @@ const TemperingChart = ({ tempData, chartRef, startTs = null }) => {
       ref={chartRef}
       highcharts={Highcharts}
       options={options}
-      containerProps={{ style: { height: '320px' } }}
+      containerProps={CHART_CONTAINER_PROPS}
     />
   );
-};
+});
+
 // ---------------------------------------------------------------------------
 // Основной компонент
 // ---------------------------------------------------------------------------
@@ -487,217 +481,159 @@ const SheetCustomerReport = () => {
   const heatingChartRef = useRef(null);
   const temperingChartRef = useRef(null);
 
-  const searchParams   = new URLSearchParams(location.search);
-  const furnaceKey     = searchParams.get('furnaceKey');
-  const quenchingKey   = searchParams.get('quenchingKey');
-  const isPrint        = searchParams.get('print') === 'true';
-
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const furnaceKey   = searchParams.get('furnaceKey');
+  const quenchingKey = searchParams.get('quenchingKey');
+  const isPrint      = searchParams.get('print') === 'true';
 
   // ── useState ──────────────────────────────────────────────
   const [furnaceSession,   setFurnaceSession]   = useState(null);
   const [quenchingSession, setQuenchingSession] = useState(null);
-  const [temperingData, setTemperingData]       = useState(null);   
+  const [temperingData,    setTemperingData]    = useState(null);
   const [loadingTempering, setLoadingTempering] = useState(false);
   const [loading,          setLoading]          = useState(true);
   const [error,            setError]            = useState(null);
 
+  // ── Загрузка сессий: сеттим каждую по мере готовности ────
   useEffect(() => {
     if (!furnaceKey && !quenchingKey) { setLoading(false); return; }
-    const load = async () => {
+    let cancelled = false;
+    let failed = 0;
+    const total = (furnaceKey ? 1 : 0) + (quenchingKey ? 1 : 0);
     setLoading(true);
     setError(null);
-    try {
-      const [fRes, qRes] = await Promise.allSettled([
-        furnaceKey   ? furnaceApi.getSessionByKey(furnaceKey)     : Promise.resolve(null),
-        quenchingKey ? quenchingApi.getSessionByKey(quenchingKey) : Promise.resolve(null),
-      ]);
-      if (fRes.status === 'fulfilled' && fRes.value)
-        setFurnaceSession(fRes.value.data ?? null);
-      if (qRes.status === 'fulfilled' && qRes.value)
-        setQuenchingSession(qRes.value.data ?? null);
-    } catch {
-      setError('Ошибка загрузки данных');
-    } finally {
+
+    const onErr = (src) => (e) => {
+      failed++;
+      console.error(`[SheetReport] Ошибка загрузки ${src}:`, e);
+    };
+
+    const pf = furnaceKey
+      ? furnaceApi.getSessionByKey(furnaceKey)
+          .then(r => { if (!cancelled) setFurnaceSession(r.data ?? null); })
+          .catch(onErr('нагрева'))
+      : Promise.resolve();
+
+    const pq = quenchingKey
+      ? quenchingApi.getSessionByKey(quenchingKey)
+          .then(r => { if (!cancelled) setQuenchingSession(r.data ?? null); })
+          .catch(onErr('закалки'))
+      : Promise.resolve();
+
+    Promise.allSettled([pf, pq]).finally(() => {
+      if (cancelled) return;
       setLoading(false);
-    }
-  };
-  load();
-}, [furnaceKey, quenchingKey]);
+      if (total > 0 && failed === total) setError('Ошибка загрузки данных');
+    });
 
-  useEffect(() => {
-    if (isPrint && !loading && (furnaceSession || quenchingSession)) {
-      const timer = setTimeout(() => window.print(), 800);
-      return () => clearTimeout(timer);
-    }
-  }, [isPrint, loading, furnaceSession, quenchingSession]);
-
-// Обработчик: сохраняем PDF + открываем диалог печати
-  /*const handlePrintAndSave = async () => {
-    if (!reportRef.current) return;
-
-    const element = reportRef.current;
-    const fileName = `Отчет_лист_${meta.sheet}_${new Date().toISOString().slice(0, 10)}.pdf`;
-
-    try {
-      // 1. Генерируем PDF
-      const canvas = await html2canvas(element, {
-        scale: 2,
-        useCORS: true,
-        logging: false,
-        letterRendering: true,
-        backgroundColor: '#ffffff',
-      });
-
-      const imgData = canvas.toDataURL('image/jpeg', 0.95);
-      const pdf = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4',
-      });
-
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-      const imgWidth = pdfWidth;
-      const imgHeight = (canvas.height * pdfWidth) / canvas.width;
-
-      let heightLeft = imgHeight;
-      let position = 0;
-
-      // Первая страница
-      pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
-      heightLeft -= pdfHeight;
-
-      // Добавляем остальные страницы, если контент длинный
-      while (heightLeft > 0) {
-        position = -pdfHeight + (imgHeight - heightLeft);
-        pdf.addPage();
-        pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
-        heightLeft -= pdfHeight;
-      }
-
-      // 2. Скачиваем PDF
-      pdf.save(fileName);
-
-      // 3. Открываем диалог печати (с задержкой)
-      setTimeout(() => {
-        window.print();
-      }, 500);
-
-    } catch (err) {
-      console.error('Ошибка генерации PDF:', err);
-      // Если PDF не сгенерировался — хотя бы откроем печать
-      window.print();
-    }
-  };*/
+    return () => { cancelled = true; };
+  }, [furnaceKey, quenchingKey]);
 
   const f = furnaceSession;
-const q = quenchingSession;
+  const q = quenchingSession;
 
-const tempsZ1 = useMemo(() => safeJson(f?.tempsZ1), [f]);
-const tempsZ2 = useMemo(() => safeJson(f?.tempsZ2), [f]);
-const tempsZ3 = useMemo(() => safeJson(f?.tempsZ3), [f]);
-const tempsZ4 = useMemo(() => safeJson(f?.tempsZ4), [f]);
+  // ── Нормализация ОДИН раз на сессию ───────────────────────
+  const tempsZ1 = useMemo(() => normalizeKeys(safeJson(f?.tempsZ1)), [f]);
+  const tempsZ2 = useMemo(() => normalizeKeys(safeJson(f?.tempsZ2)), [f]);
+  const tempsZ3 = useMemo(() => normalizeKeys(safeJson(f?.tempsZ3)), [f]);
+  const tempsZ4 = useMemo(() => normalizeKeys(safeJson(f?.tempsZ4)), [f]);
 
-const zones = [
-  { zKey: 'Z1', tempsObj: tempsZ1, seriesDef: SERIES.Z1, refKey: REF_KEYS.Z1, color: ZONE_COLORS.Z1 },
-  { zKey: 'Z2', tempsObj: tempsZ2, seriesDef: SERIES.Z2, refKey: REF_KEYS.Z2, color: ZONE_COLORS.Z2 },
-  { zKey: 'Z3', tempsObj: tempsZ3, seriesDef: SERIES.Z3, refKey: REF_KEYS.Z3, color: ZONE_COLORS.Z3 },
-  { zKey: 'Z4', tempsObj: tempsZ4, seriesDef: SERIES.Z4, refKey: REF_KEYS.Z4, color: ZONE_COLORS.Z4 },
-];
+  // ⚡ стабильные zones + предпосчитанные timestamps
+  const zones = useMemo(() => [
+    { zKey: 'Z1', tempsObj: tempsZ1, timestamps: getTimestamps(tempsZ1), seriesDef: SERIES.Z1, refKey: REF_KEYS.Z1, color: ZONE_COLORS.Z1 },
+    { zKey: 'Z2', tempsObj: tempsZ2, timestamps: getTimestamps(tempsZ2), seriesDef: SERIES.Z2, refKey: REF_KEYS.Z2, color: ZONE_COLORS.Z2 },
+    { zKey: 'Z3', tempsObj: tempsZ3, timestamps: getTimestamps(tempsZ3), seriesDef: SERIES.Z3, refKey: REF_KEYS.Z3, color: ZONE_COLORS.Z3 },
+    { zKey: 'Z4', tempsObj: tempsZ4, timestamps: getTimestamps(tempsZ4), seriesDef: SERIES.Z4, refKey: REF_KEYS.Z4, color: ZONE_COLORS.Z4 },
+  ], [tempsZ1, tempsZ2, tempsZ3, tempsZ4]);
 
-const hasTemps = zones.some(({ tempsObj }) => {
-  const n = normalizeKeys(tempsObj);
-  return n?.times?.length > 0;
-});
+  const hasTemps = useMemo(() => zones.some(z => z.timestamps.length > 0), [zones]);
 
+  // ── Идентификаторы листа (примитивы — стабильные депсы) ──
+  const sheet     = f?.sheet ?? q?.sheet;
+  const melt      = f?.melt ?? q?.melt;
+  const partNo    = f?.partNo ?? q?.partNo;
+  const pack      = f?.pack ?? q?.pack;
+  const reheatNum = f?.reheatNum ?? q?.reheatNum ?? 0;
 
-
-  // ── Загрузка данных отпуска ───────────────────────────────
-useEffect(() => {
-    const sheet = f?.sheet ?? q?.sheet;
-    const melt = f?.melt ?? q?.melt;
-    const partNo = f?.partNo ?? q?.partNo;
-    const pack = f?.pack ?? q?.pack;
-
+  // ── Загрузка данных отпуска: не перезапускается при приходе второй сессии ──
+  useEffect(() => {
     if (!sheet || !melt || !partNo || !pack) {
-        setTemperingData(null);
-        return;
+      setTemperingData(null);
+      return;
     }
 
-    const controller = new AbortController(); // ← отмена при unmount
+    const controller = new AbortController();
 
     const loadTempering = async () => {
-        setLoadingTempering(true);
-        try {
-            // 1. Ищем ключ кассеты
-            const reheatNum = f?.reheatNum ?? q?.reheatNum ?? 0;
-            const keyRes = await api.get(
-                `/tempering/cassette-key-by-sheet?sheet=${encodeURIComponent(sheet)}&melt=${encodeURIComponent(melt)}&partNo=${encodeURIComponent(partNo)}&pack=${encodeURIComponent(pack)}&reheatNum=${reheatNum}`,
-                { signal: controller.signal }
-            );
+      setLoadingTempering(true);
+      try {
+        // 1. Ищем ключ кассеты
+        const keyRes = await api.get(
+          `/tempering/cassette-key-by-sheet?sheet=${encodeURIComponent(sheet)}&melt=${encodeURIComponent(melt)}&partNo=${encodeURIComponent(partNo)}&pack=${encodeURIComponent(pack)}&reheatNum=${reheatNum}`,
+          { signal: controller.signal }
+        );
 
-            if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
 
-            if (keyRes.data.cassetteBusinessKey) {
-                // 2. Загружаем сессию отпуска (увеличенный таймаут 120с)
-                const sessionRes = await api.get(
-                    `/tempering/session-by-key?key=${encodeURIComponent(keyRes.data.cassetteBusinessKey)}&coolingMinutes=60`,
-                    {
-                        signal: controller.signal,      // ← отмена
-                        timeout: 120_000,               // ← 120 секунд
-                    }
-                );
-
-                if (!controller.signal.aborted) {
-                    setTemperingData(sessionRes.data);
-                }
-            } else {
-                setTemperingData(null);
-            }
-        } catch (err) {
-            if (controller.signal.aborted) return;      // ← не логируем отмену
-
-            console.error("Ошибка поиска данных по отпуску:", err);
-
-            if (err.code === 'ECONNABORTED') {
-                // Таймаут axios
-                setTemperingData({ error: 'Превышено время ожидания данных отпуска' });
-            } else if (err.response?.status === 408 || err.response?.status === 504) {
-                // Серверный таймаут
-                setTemperingData({ error: 'Сервер не успел подготовить данные отпуска' });
-            } else if (err.response?.status === 404) {
-                setTemperingData(null); // Лист не в отпуске — нормально
-            } else {
-                setTemperingData({ error: 'Не удалось загрузить данные отпуска' });
-            }
-        } finally {
-            if (!controller.signal.aborted) {
-                setLoadingTempering(false);
-            }
+        if (keyRes.data.cassetteBusinessKey) {
+          // 2. Загружаем сессию отпуска (увеличенный таймаут 120с)
+          const sessionRes = await api.get(
+            `/tempering/session-by-key?key=${encodeURIComponent(keyRes.data.cassetteBusinessKey)}&coolingMinutes=60`,
+            { signal: controller.signal, timeout: 120_000 }
+          );
+          if (!controller.signal.aborted) setTemperingData(sessionRes.data);
+        } else {
+          setTemperingData(null);
         }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error('Ошибка поиска данных по отпуску:', err);
+        if (err.code === 'ECONNABORTED') {
+          setTemperingData({ error: 'Превышено время ожидания данных отпуска' });
+        } else if (err.response?.status === 408 || err.response?.status === 504) {
+          setTemperingData({ error: 'Сервер не успел подготовить данные отпуска' });
+        } else if (err.response?.status === 404) {
+          setTemperingData(null); // Лист не в отпуске — нормально
+        } else {
+          setTemperingData({ error: 'Не удалось загрузить данные отпуска' });
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoadingTempering(false);
+      }
     };
 
     loadTempering();
-    return () => { controller.abort(); };              // ← отмена при unmount
-}, [f, q]);
+    return () => { controller.abort(); };
+  }, [sheet, melt, partNo, pack, reheatNum]);
 
-    const meta = {
-        sheet: f?.sheet ?? q?.sheet ?? furnaceKey,
-        slab: f?.slab ?? q?.slab,
-        melt: f?.melt ?? q?.melt,
-        partNo: f?.partNo ?? q?.partNo,
-        pack: f?.pack ?? q?.pack,
-        reheatNum: f?.reheatNum ?? q?.reheatNum ?? 0, // <-- ДОБАВЬТЕ ЭТО
-        alloyCodeText: f?.alloyCodeText ?? q?.alloyCodeText ?? f?.alloyCode ?? q?.alloyCode,
-        thickness: f?.thickness ?? q?.thickness,
-    };
-    // Нагрев: отсчёт от входа листа в печь нагрева
-const heatingStartTs   = f?.enteredAt ? new Date(f.enteredAt).getTime() : null;
-// Отпуск: отсчёт от загрузки кассеты/листа в печь отпуска
-const temperingStartTs = temperingData?.session?.loadedAt
-  ? new Date(temperingData.session.loadedAt).getTime()
-  : null;
- if (loading) {
+  const meta = useMemo(() => ({
+    sheet: f?.sheet ?? q?.sheet ?? furnaceKey,
+    slab: f?.slab ?? q?.slab,
+    melt: f?.melt ?? q?.melt,
+    partNo: f?.partNo ?? q?.partNo,
+    pack: f?.pack ?? q?.pack,
+    reheatNum: f?.reheatNum ?? q?.reheatNum ?? 0,
+    alloyCodeText: f?.alloyCodeText ?? q?.alloyCodeText ?? f?.alloyCode ?? q?.alloyCode,
+    thickness: f?.thickness ?? q?.thickness,
+  }), [f, q, furnaceKey]);
+
+  // Нагрев: отсчёт от входа листа в печь нагрева
+  const heatingStartTs = f?.enteredAt ? new Date(f.enteredAt).getTime() : null;
+  // Отпуск: отсчёт от загрузки кассеты/листа в печь отпуска
+  const temperingStartTs = temperingData?.session?.loadedAt
+    ? new Date(temperingData.session.loadedAt).getTime()
+    : null;
+
+  // ── Автопечать: ждём и отпуск тоже ────────────────────────
+  useEffect(() => {
+    if (isPrint && !loading && !loadingTempering && (furnaceSession || quenchingSession)) {
+      const timer = setTimeout(() => window.print(), 800);
+      return () => clearTimeout(timer);
+    }
+  }, [isPrint, loading, loadingTempering, furnaceSession, quenchingSession]);
+
+  // ── Early returns (после всех хуков) ──────────────────────
+  if (loading && !f && !q) {
     return (
       <Box sx={{ p: 5, textAlign: 'center' }}>
         <CircularProgress />
@@ -716,23 +652,18 @@ const temperingStartTs = temperingData?.session?.loadedAt
   }
 
   if (!f && !q) {
-    return <Alert severity="warning" sx={{ m: 3 }}>Данные для листа №{furnaceKey } не найдены</Alert>;
+    return <Alert severity="warning" sx={{ m: 3 }}>Данные для листа №{furnaceKey} не найдены</Alert>;
   }
+
   return (
-     
-            <>
-            <PrintStyles /> 
-    <Box
-        ref={reportRef}
-        className="report-container"
-        sx={{
-            p: 3,
-        }}
-    >
+    <>
+      <PrintStyles />
+      <Box ref={reportRef} className="report-container" sx={{ p: 3 }}>
         {/* ── Кнопки (скрываются при печати) ── */}
         <Stack direction="row" spacing={2} mb={2} className="no-print">
             <Button
                 variant="contained"
+                disabled={loadingTempering}
                 onClick={async () => {
                     await generateSheetPdf({
                         meta,
@@ -741,7 +672,6 @@ const temperingStartTs = temperingData?.session?.loadedAt
                         temperingData,
                         heatingChartRef,
                         temperingChartRef,
-                        
                     });
                 }}
             >
@@ -754,184 +684,194 @@ const temperingStartTs = temperingData?.session?.loadedAt
             >
                 Печать
             </Button>
+            <Button
+                variant="outlined"
+                color="warning"
+                startIcon={<EditIcon />}
+                onClick={() => navigate(
+                    `/sheet-edit?furnaceKey=${encodeURIComponent(furnaceKey ?? '')}&quenchingKey=${encodeURIComponent(quenchingKey ?? '')}`
+                )}
+            >
+                Редактировать
+            </Button>
         </Stack>
 
         {/* ══════════════════════════════════════════════
             СТРАНИЦА 1: Шапка + Нагрев
         ══════════════════════════════════════════════ */}
         <Box className="page-heating">
-            {/* Шапка */}
-            <Paper sx={{ p: 2.5, mb: 2 }}>
-                <Stack direction="row" alignItems="center" spacing={1} mb={2} flexWrap="wrap">
-                    <Typography variant="h5" fontWeight={700}>
-                        Отчёт о листе №{meta.sheet}
+          {/* Шапка */}
+          <Paper sx={{ p: 2.5, mb: 2 }}>
+            <Stack direction="row" alignItems="center" spacing={1} mb={2} flexWrap="wrap">
+              <Typography variant="h5" fontWeight={700}>
+                Отчёт о листе №{meta.sheet}
+              </Typography>
+              {f?.hadAlarm && <Chip label="АВАРИЯ (нагрев)" color="error" size="small" />}
+              {q?.hadAlarm && <Chip label="АВАРИЯ (закалка)" color="error" size="small" />}
+            </Stack>
+
+            <Grid container spacing={1.5} sx={{ mb: 2 }}>
+              {[
+                { label: 'Лист', value: meta.sheet },
+                { label: 'Сляб', value: meta.slab ?? '—' },
+                { label: 'Плавка', value: meta.melt ?? '—' },
+                { label: 'Партия', value: meta.partNo ?? '—' },
+                { label: 'Пачка', value: meta.pack ?? '—' },
+                { label: 'Марка стали', value: meta.alloyCodeText ?? '—' },
+                { label: 'Толщина', value: meta.thickness != null ? `${Number(meta.thickness).toFixed(1)} мм` : '—' },
+              ].map(({ label, value }) => (
+                <Grid item xs={6} sm={4} md={3} lg={2} key={label}>
+                  <Box>
+                    <Typography variant="caption" color="text.secondary">{label}</Typography>
+                    <Typography variant="body2" fontWeight={600} sx={{ fontFamily: 'monospace' }}>
+                      {value}
                     </Typography>
-                    {f?.hadAlarm && <Chip label="АВАРИЯ (нагрев)" color="error" size="small" />}
-                    {q?.hadAlarm && <Chip label="АВАРИЯ (закалка)" color="error" size="small" />}
-                </Stack>
-
-                <Grid container spacing={1.5} sx={{ mb: 2 }}>
-                    {[
-                        { label: 'Лист', value: meta.sheet },
-                        { label: 'Сляб', value: meta.slab ?? '—' },
-                        { label: 'Плавка', value: meta.melt ?? '—' },
-                        { label: 'Партия', value: meta.partNo ?? '—' },
-                        { label: 'Пачка', value: meta.pack ?? '—' },
-                        { label: 'Марка стали', value: meta.alloyCodeText ?? '—' },
-                        { label: 'Толщина', value: meta.thickness != null ? `${Number(meta.thickness).toFixed(1)} мм` : '—' },
-                    ].map(({ label, value }) => (
-                        <Grid item xs={6} sm={4} md={3} lg={2} key={label}>
-                            <Box>
-                                <Typography variant="caption" color="text.secondary">{label}</Typography>
-                                <Typography variant="body2" fontWeight={600} sx={{ fontFamily: 'monospace' }}>
-                                    {value}
-                                </Typography>
-                            </Box>
-                        </Grid>
-                    ))}
+                  </Box>
                 </Grid>
+              ))}
+            </Grid>
 
-                <Divider sx={{ my: 1.5 }} />
+            <Divider sx={{ my: 1.5 }} />
 
-                <Grid container spacing={1.5}>
-                    <Grid item xs={12} sm={6} md={3}>
-                        <Typography variant="caption" color="text.secondary">Вход в печь</Typography>
-                        <Typography variant="body2" fontWeight={600}>{fmtDate(f?.enteredAt)}</Typography>
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={3}>
-                        <Typography variant="caption" color="text.secondary">Выход из печи</Typography>
-                        <Typography variant="body2" fontWeight={600}>{fmtDate(f?.exitedAt)}</Typography>
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={3}>
-                        <Typography variant="caption" color="text.secondary">Время нагрева</Typography>
-                        <Typography variant="body2" fontWeight={700} color="warning.dark">
-                            {fmtMin(f?.totalMin)}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={3}>
-                        <Typography variant="caption" color="text.secondary">Время закалки</Typography>
-                        <Typography variant="body2" fontWeight={700} color="info.dark">
-                            {fmtSec(q?.totalSec)}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={3}>
-                        <Typography variant="caption" color="text.secondary">Давление воды в коллекторе закалочной машины</Typography>
-                        <Typography variant="body2" fontWeight={700} color="info.dark">
-                            {fmtVal((((q?.pressTopZak)+(q?.pressBotZak))/2),2,'бар')}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={3}>
-                        <Typography variant="caption" color="text.secondary">Температура закалочной жидкости</Typography>
-                        <Typography variant="body2" fontWeight={700} color="info.dark">
-                            {fmtTemp(q?.tempHaccum)}
-                        </Typography>
-                    </Grid>
-                </Grid>
-            </Paper>
+            <Grid container spacing={1.5}>
+              <Grid item xs={12} sm={6} md={3}>
+                <Typography variant="caption" color="text.secondary">Вход в печь</Typography>
+                <Typography variant="body2" fontWeight={600}>{fmtDate(f?.enteredAt)}</Typography>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Typography variant="caption" color="text.secondary">Выход из печи</Typography>
+                <Typography variant="body2" fontWeight={600}>{fmtDate(f?.exitedAt)}</Typography>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Typography variant="caption" color="text.secondary">Время нагрева</Typography>
+                <Typography variant="body2" fontWeight={700} color="warning.dark">
+                  {fmtMin(f?.totalMin)}
+                </Typography>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Typography variant="caption" color="text.secondary">Время закалки</Typography>
+                <Typography variant="body2" fontWeight={700} color="info.dark">
+                  {fmtSec(q?.totalSec)}
+                </Typography>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Typography variant="caption" color="text.secondary">Давление воды в коллекторе закалочной машины</Typography>
+                <Typography variant="body2" fontWeight={700} color="info.dark">
+                  {fmtVal((((q?.pressTopZak) + (q?.pressBotZak)) / 2), 2, 'бар')}
+                </Typography>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Typography variant="caption" color="text.secondary">Температура закалочной жидкости</Typography>
+                <Typography variant="body2" fontWeight={700} color="info.dark">
+                  {fmtTemp(q?.tempHaccum)}
+                </Typography>
+              </Grid>
+            </Grid>
+          </Paper>
 
-            {/* График нагрева */}
-            <Paper sx={{ p: 0, overflow: 'hidden' }}>
-                <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}>
-                    <Typography variant="subtitle2" fontWeight={600}>
-                        Нагрев — сводный график по зонам
-                    </Typography>
-                </Box>
-                <Box sx={{ p: 1 }} className="chart-container">
-                    {hasTemps ? (
-                        <HeatingCombinedChart zones={zones} chartRef={heatingChartRef} startTs={heatingStartTs} />
-                    ) : (
-                        <Alert severity="info">Температурные данные нагрева отсутствуют</Alert>
-                    )}
-                </Box>
-            </Paper>
+          {/* График нагрева */}
+          <Paper sx={{ p: 0, overflow: 'hidden' }}>
+            <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="subtitle2" fontWeight={600}>
+                Нагрев — сводный график по зонам
+              </Typography>
+            </Box>
+            <Box sx={{ p: 1 }} className="chart-container">
+              {hasTemps ? (
+                <HeatingCombinedChart zones={zones} chartRef={heatingChartRef} startTs={heatingStartTs} />
+              ) : (
+                <Alert severity="info">Температурные данные нагрева отсутствуют</Alert>
+              )}
+            </Box>
+          </Paper>
         </Box>
 
         {/* ══════════════════════════════════════════════
-            СТРАНИЦА 2: Отпуск
+            СТРАНИЦА 2: Отпуск (виден и во время загрузки)
         ══════════════════════════════════════════════ */}
-        {temperingData?.session && (
-            <Box className="page-tempering">
-    <Paper sx={{ p: 2.5, minHeight: 200 }}>
-        <Typography variant="h5" fontWeight={700} mb={2}>
-            Отпуск
-        </Typography>
+        {(loadingTempering || temperingData) && (
+          <Box className="page-tempering">
+            <Paper sx={{ p: 2.5, minHeight: 200 }}>
+              <Typography variant="h5" fontWeight={700} mb={2}>
+                Отпуск
+              </Typography>
 
-        {loadingTempering ? (
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, py: 4, justifyContent: 'center' }}>
-                <CircularProgress size={24} />
-                <Typography variant="body2" color="text.secondary">
+              {loadingTempering ? (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, py: 4, justifyContent: 'center' }}>
+                  <CircularProgress size={24} />
+                  <Typography variant="body2" color="text.secondary">
                     Загрузка данных отпуска...
-                </Typography>
-            </Box>
-        ) : temperingData?.error ? (
-            <Alert severity="warning" sx={{ mb: 2 }}>
-                {temperingData.error}
-            </Alert>
-        ) : temperingData?.session ? (
-            <>
-                <Grid container spacing={1.5} sx={{ mb: 2 }}>
-                    <Grid item xs={6} sm={4} md={2}>
-                        <Typography variant="caption" color="text.secondary">Печь</Typography>
-                        <Typography variant="body2" fontWeight={600}>
-                            №{temperingData.session.furnaceNumber ?? '—'}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={2}>
-                        <Typography variant="caption" color="text.secondary">Загрузка</Typography>
-                        <Typography variant="body2" fontWeight={600}>
-                            {fmtDate(temperingData.session.loadedAt)}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={2}>
-                        <Typography variant="caption" color="text.secondary">Выгрузка</Typography>
-                        <Typography variant="body2" fontWeight={600}>
-                            {fmtDate(temperingData.session.unloadedAt)}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={2}>
-                        <Typography variant="caption" color="text.secondary">Время в печи</Typography>
-                        <Typography variant="body2" fontWeight={700} color="warning.dark">
-                            {fmtMin(temperingData.session.act_time_total)}
-                        </Typography>
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={2}>
-                        <Typography variant="caption" color="text.secondary">Температура</Typography>
-                        <Typography variant="body2" fontWeight={700} color="primary">
-                            {fmtTemp(temperingData.session.tempRef)}
-                        </Typography>
-                    </Grid>
-                </Grid>
-                <Box className="chart-container">
-                    <TemperingChart
-                        tempData={temperingData.tempData}
-                        chartRef={temperingChartRef}
-                        startTs={temperingStartTs}
-                    />
+                  </Typography>
                 </Box>
-            </>
-        ) : !loading && (f || q) ? (
-            <Alert severity="info">
-                Данные отпуска для этого листа не найдены (лист ещё не прошёл отпуск или не найден в кассете)
-            </Alert>
-        ) : null}
-    </Paper>
-</Box>
+              ) : temperingData?.error ? (
+                <Alert severity="warning" sx={{ mb: 2 }}>
+                  {temperingData.error}
+                </Alert>
+              ) : temperingData?.session ? (
+                <>
+                  <Grid container spacing={1.5} sx={{ mb: 2 }}>
+                    <Grid item xs={6} sm={4} md={2}>
+                      <Typography variant="caption" color="text.secondary">Печь</Typography>
+                      <Typography variant="body2" fontWeight={600}>
+                        №{temperingData.session.furnaceNumber ?? '—'}
+                      </Typography>
+                    </Grid>
+                    <Grid item xs={6} sm={4} md={2}>
+                      <Typography variant="caption" color="text.secondary">Загрузка</Typography>
+                      <Typography variant="body2" fontWeight={600}>
+                        {fmtDate(temperingData.session.loadedAt)}
+                      </Typography>
+                    </Grid>
+                    <Grid item xs={6} sm={4} md={2}>
+                      <Typography variant="caption" color="text.secondary">Выгрузка</Typography>
+                      <Typography variant="body2" fontWeight={600}>
+                        {fmtDate(temperingData.session.unloadedAt)}
+                      </Typography>
+                    </Grid>
+                    <Grid item xs={6} sm={4} md={2}>
+                      <Typography variant="caption" color="text.secondary">Время в печи</Typography>
+                      <Typography variant="body2" fontWeight={700} color="warning.dark">
+                        {fmtMin(temperingData.session.act_time_total)}
+                      </Typography>
+                    </Grid>
+                    <Grid item xs={6} sm={4} md={2}>
+                      <Typography variant="caption" color="text.secondary">Температура</Typography>
+                      <Typography variant="body2" fontWeight={700} color="primary">
+                        {fmtTemp(temperingData.session.tempRef)}
+                      </Typography>
+                    </Grid>
+                  </Grid>
+                  <Box className="chart-container">
+                    <TemperingChart
+                      tempData={temperingData.tempData}
+                      chartRef={temperingChartRef}
+                      startTs={temperingStartTs}
+                    />
+                  </Box>
+                </>
+              ) : !loading && (f || q) ? (
+                <Alert severity="info">
+                  Данные отпуска для этого листа не найдены (лист ещё не прошёл отпуск или не найден в кассете)
+                </Alert>
+              ) : null}
+            </Paper>
+          </Box>
         )}
 
         {/* Футер (скрывается при печати — он уже в PDF) */}
         <Typography
-            variant="caption"
-            color="text.disabled"
-            display="block"
-            textAlign="right"
-            mt={3}
-            className="no-print"
+          variant="caption"
+          color="text.disabled"
+          display="block"
+          textAlign="right"
+          mt={3}
+          className="no-print"
         >
-            Отчёт сформирован: {fmtDate(new Date())} | Лист: {meta.sheet}
+          Отчёт сформирован: {fmtDate(new Date())} | Лист: {meta.sheet}
         </Typography>
-    </Box>
+      </Box>
     </>
-);
+  );
 };
 
 export default SheetCustomerReport;
