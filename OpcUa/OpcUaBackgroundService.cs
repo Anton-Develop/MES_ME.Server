@@ -47,8 +47,7 @@ public sealed class OpcUaBackgroundService : BackgroundService
         {
             try
             {
-                await ConnectAndRunAsync(controller, ct);
-                attempt = 0; // Сброс счетчика при успешном долгом соединении
+                await ConnectAndRunAsync(controller, () => attempt = 0, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -60,8 +59,8 @@ public sealed class OpcUaBackgroundService : BackgroundService
                 attempt++;
                 var delay = TimeSpan.FromSeconds(Math.Min(Math.Pow(2, attempt), 60));
                 _log.LogError(ex,
-                    "OPC UA connection lost for {Controller} (attempt {Attempt}). Reconnecting in {Delay}s",
-                    controller.Name, attempt, delay.TotalSeconds);
+                    "OPC UA connection lost for {Controller} (attempt {Attempt}). Reconnecting in {Delay}s. Reason: {Reason}",
+                    controller.Name, attempt, delay.TotalSeconds, ex.Message);
 
                 // Гарантируем, что сервис знает о разрыве
                 _svc.SetSession(controller.Name, null);
@@ -71,9 +70,11 @@ public sealed class OpcUaBackgroundService : BackgroundService
         }
     }
 
-    private async Task ConnectAndRunAsync(OpcUaControllerConfig controller, CancellationToken ct)
+    private async Task ConnectAndRunAsync(OpcUaControllerConfig controller, Action onStable, CancellationToken ct)
     {
         Session? session = null;
+        var notifications = new object();
+        var retired = false;
 
         try
         {
@@ -163,7 +164,12 @@ public sealed class OpcUaBackgroundService : BackgroundService
                 config, endpoint, false, $"MES_ME_{controller.Name}", 60000, identity, null);
 
             _log.LogInformation("OPC UA session opened: {Url} ({Controller})", controller.EndpointUrl, controller.Name);
-            _svc.SetSession(controller.Name, session);
+            var lost = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.KeepAlive += (_, e) =>
+            {
+                if (e.Status != null && StatusCode.IsBad(e.Status.Code))
+                    lost.TrySetResult($"KeepAlive: {e.Status}");
+            };
 
             // 5 — Подписка на теги
             var subscription = new Subscription(session.DefaultSubscription)
@@ -197,7 +203,11 @@ public sealed class OpcUaBackgroundService : BackgroundService
                 {
                     if (e.NotificationValue is MonitoredItemNotification n)
                     {
-                        _svc.OnDataChange(capturedControllerName, capturedAlias, n.Value);
+                        lock (notifications)
+                        {
+                            if (!retired)
+                                _svc.OnDataChange(capturedControllerName, capturedAlias, n.Value);
+                        }
                     }
                 };
                 itemsToCreate.Add(item);
@@ -205,55 +215,86 @@ public sealed class OpcUaBackgroundService : BackgroundService
 
             subscription.AddItems(itemsToCreate);
             session.AddSubscription(subscription);
-            subscription.Create();
+            await subscription.CreateAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (lost.Task.IsCompleted)
+                throw new IOException(await lost.Task);
+            _svc.SetSession(controller.Name, session);
 
             _log.LogInformation("OPC UA subscription created for {Controller}: {Count} items, interval={Interval}ms",
                 controller.Name, controller.Nodes.Count, _opts.PublishInterval);
 
-            // 6 — Ожидание разрыва соединения через событие KeepAlive
-            var disconnectTcs = new TaskCompletionSource<bool>();
-
-            session.KeepAlive += (s, e) =>
+            // Контролируем Publish даже при живой сессии и неизменных значениях тегов.
+            var started = Environment.TickCount64;
+            var stable = false;
+            long? unhealthySince = null;
+            while (true)
             {
-                // Если статус плохой, значит связь потеряна
-                if (e.Status != null && StatusCode.IsBad(e.Status.Code))
+                ct.ThrowIfCancellationRequested();
+                await Task.WhenAny(lost.Task, Task.Delay(2000, ct));
+                ct.ThrowIfCancellationRequested();
+                if (lost.Task.IsCompleted)
+                    throw new IOException(await lost.Task);
+                if (!session.Connected || !subscription.Created)
+                    throw new IOException("OPC UA session or subscription closed");
+
+                var now = Environment.TickCount64;
+                var keepAliveStopped = session.KeepAliveStopped;
+                if (keepAliveStopped || subscription.PublishingStopped)
                 {
-                    _log.LogWarning("OPC UA KeepAlive bad status for {Controller}: {Status}", controller.Name, e.Status);
-                    disconnectTcs.TrySetResult(true);
+                    // Допуск на кратковременную задержку пакетов сверх таймера SDK.
+                    unhealthySince ??= now;
+                    if (now - unhealthySince.Value >= 6000)
+                        throw new IOException(keepAliveStopped
+                            ? "OPC UA session KeepAlive stopped"
+                            : "OPC UA subscription Publish stopped");
+                    continue;
                 }
-            };
 
-            // Ждем либо отмены токена, либо срабатывания KeepAlive (разрыв связи)
-            var delayTask = Task.Delay(Timeout.Infinite, ct);
-            var completedTask = await Task.WhenAny(delayTask, disconnectTcs.Task);
-
-            if (completedTask == disconnectTcs.Task)
-            {
-                _log.LogWarning("OPC UA session disconnected via KeepAlive ({Controller})", controller.Name);
+                unhealthySince = null;
+                if (!stable && now - started >= 30000)
+                {
+                    stable = true;
+                    onStable();
+                }
             }
         }
         finally
         {
-            // 7 — ГАРАНТИРОВАННАЯ ОЧИСТКА РЕСУРСОВ
-            // Сообщаем сервису, что сессии больше нет (UI/API сразу увидит отключение)
             _svc.SetSession(controller.Name, null);
+            // Запоздалые уведомления старой подписки не должны затирать новые данные.
+            lock (notifications)
+                retired = true;
 
             if (session != null)
             {
-                try
-                {
-                    // Пытаемся корректно закрыть, но не блокируем поток, если сервер уже недоступен
-                    session.Close();
-                }
-                catch (Exception ex)
-                {
-                    _log.LogDebug(ex, "Ignored error while closing OPC UA session for {Controller}", controller.Name);
-                }
-                finally
-                {
-                    // Обязательно освобождаем ресурсы, чтобы не было утечек сокетов!
-                    session.Dispose();
-                }
+                var cleanup = Task.Run(() => CloseSessionAsync(session, controller.Name));
+                if (await Task.WhenAny(cleanup, Task.Delay(5000)) != cleanup)
+                    _log.LogWarning("OPC UA cleanup still running after 5s for {Controller}", controller.Name);
+            }
+        }
+    }
+
+    private async Task CloseSessionAsync(Session session, string controller)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await session.CloseAsync(3000, true, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "OPC UA close failed for {Controller}", controller);
+        }
+        finally
+        {
+            try
+            {
+                session.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "OPC UA dispose failed for {Controller}", controller);
             }
         }
     }
