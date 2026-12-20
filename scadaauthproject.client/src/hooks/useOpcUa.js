@@ -11,15 +11,24 @@ let _connection = null;
 let _connectionPromise = null; // ← Фикс race condition
 const _subscribers = new Set();
 
+const _listeners = new Set();
+
 function getConnection() {
     if (!_connection) {
         _connection = new signalR.HubConnectionBuilder()
             .withUrl(HUB_URL, {
                 accessTokenFactory: () => localStorage.getItem('token') || '',
             })
-            .withAutomaticReconnect([1000, 2000, 5000, 10000, 30000])
+            .withAutomaticReconnect({
+                nextRetryDelayInMilliseconds: ctx =>
+                    [1000, 2000, 5000, 10000][ctx.previousRetryCount] ?? 30000,
+            })
             .configureLogging(signalR.LogLevel.Warning)
             .build();
+
+        _connection.onreconnected(() => _listeners.forEach(fn => fn()));
+        _connection.onreconnecting(() => _listeners.forEach(fn => fn()));
+        _connection.onclose(() => _listeners.forEach(fn => fn()));
 
         // Глобальный диспетчер тегов
         _connection.on('TagUpdate', ({ alias, value }) => {
@@ -90,53 +99,74 @@ export function useOpcUa(aliases = []) {
         };
         _subscribers.add(handler);
 
-        // Состояние соединения
-        const onReconnected = () => mounted && (setConnected(true), setConnecting(false), setError(null));
-        const onReconnecting = () => mounted && (setConnected(false), setConnecting(true));
-        const onClose = (err) => mounted && (setConnected(false), setConnecting(false), setError(err?.message || 'Соединение закрыто'));
+        let generation = 0;
+        let timer;
+        const names = new Set(aliases.map(a => a.split('.')[0]));
+        const refresh = async (subscribe = true) => {
+            clearTimeout(timer);
+            const id = ++generation;
+            const active = () => mounted && id === generation;
+            const state = signalR.HubConnectionState;
+            if (subscribe) {
+                setConnected(false);
+                setConnecting(true);
+                setSnapshot(false);
+                setError(null);
+            }
+            if (conn.state === state.Reconnecting) return;
 
-        conn.onreconnected(onReconnected);
-        conn.onreconnecting(onReconnecting);
-        conn.onclose(onClose);
-
-        // Подключаемся
-        setConnecting(true);
-        setError(null);
-
-        ensureConnected()
-            .then(async (c) => {
-                if (!mounted) return;
-                setConnected(c.state === signalR.HubConnectionState.Connected);
-                setConnecting(false);
-                
-                if (aliases.length > 0) {
-                    try { await c.invoke('Subscribe', aliases); } 
-                    catch (e) { console.warn('[OPC UA] Subscribe failed', e); }
+            const timeout = setTimeout(() => {
+                if (active()) {
+                    setConnected(false);
+                    setConnecting(false);
+                    setError('Нет ответа от сервера');
                 }
-                try { await c.invoke('GetSnapshot'); } 
-                catch (e) { console.warn('[OPC UA] GetSnapshot failed', e); }
-            })
-            .catch((e) => {
-                if (!mounted) return;
+            }, 6000);
+            try {
+                const c = await ensureConnected();
+                if (!active()) return;
+                if (subscribe) {
+                    if (aliases.length) await c.invoke('Subscribe', aliases);
+                    if (!active()) return;
+                    await c.invoke('GetSnapshot');
+                    if (!active()) return;
+                }
+                const states = await c.invoke('GetConnectionStates');
+                if (!active()) return;
+                const controllers = Object.keys(states);
+                const relevant = controllers.filter(name => names.has(name));
+                const targets = relevant.length ? relevant : controllers;
+                const offline = targets.filter(name => !states[name]);
+                const ok = targets.length > 0 && !offline.length;
+                setConnected(ok);
+                setConnecting(false);
+                setError(ok ? null : 'Нет связи OPC UA: ' + offline.join(', '));
+                timer = setTimeout(() => refresh(false), 3000);
+            } catch (e) {
+                if (!active()) return;
                 setConnected(false);
                 setConnecting(false);
-                setError(e?.message || 'Ошибка подключения к OPC UA серверу');
-            });
+                setError(e?.message || 'Ошибка соединения');
+                timer = setTimeout(() => refresh(), 5000);
+            } finally {
+                clearTimeout(timeout);
+            }
+        };
+        const restart = () => refresh();
+        _listeners.add(restart);
+        restart();
 
         return () => {
             mounted = false;
+            clearTimeout(timer);
+            _listeners.delete(restart);
             _subscribers.delete(handler);
-            // ✅ Корректная отписка — только наш handler
             conn.off('Snapshot', snapshotHandler);
-            conn.off('reconnected', onReconnected);
-            conn.off('reconnecting', onReconnecting);
-            conn.off('close', onClose);
-            
             if (aliases.length > 0 && conn.state === signalR.HubConnectionState.Connected) {
                 conn.invoke('Unsubscribe', aliases).catch(() => { });
             }
         };
-    }, []); // eslint-disable-line
+    }, [aliases.join(',')]); // eslint-disable-line
 
     const write = useCallback(async (alias, value) => {
         const conn = getConnection();
@@ -160,7 +190,7 @@ export function useOpcTag(alias) {
     return {
         value: values[alias]?.value ?? null,
         timestamp: values[alias]?.timestamp,
-        isGood: values[alias]?.isGood ?? false,
+        isGood: connected && (values[alias]?.isGood ?? false),
         connected,
         connecting,
         error,
