@@ -11,7 +11,16 @@ public sealed class OpcUaHub : Hub
 {
     private readonly IOpcUaService _opc;
 
-    public OpcUaHub(IOpcUaService opc) => _opc = opc;
+    private readonly OpcUaOptions _options;
+
+    public OpcUaHub(IOpcUaService opc, OpcUaOptions options)
+    {
+        _opc = opc;
+        _options = options;
+    }
+
+    public Dictionary<string, bool> GetConnectionStates() =>
+        _options.Controllers.ToDictionary(c => c.Name, c => _opc.IsControllerConnected(c.Name));
 
     // Клиент подключился — сразу отдаём все текущие значения
     public override async Task OnConnectedAsync()
